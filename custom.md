@@ -2,7 +2,8 @@
 
 ## Cross-computer file clipboard
 
-- Fork branch: `codex/file-clipboard`
+- Fork integration branch: `master`
+- Feature branch: `codex/file-clipboard` (fast-forwarded into fork `master` at `011b9744a`)
 - Official upstream: [deskflow/deskflow](https://github.com/deskflow/deskflow)
 - Upstream base at implementation: `554230c8fd885af8b54f1ba54bbce61f4be2f5c0`
 - Added copy and paste for ordinary files and directories, including multiple selections, nested directories, and empty folders. Both endpoints and the server need the file clipboard implementation. See [configuration and usage](docs/Configuration.md#copying-files-between-computers).
@@ -16,7 +17,7 @@
 
 ### Merge a future official release
 
-1. Start from a clean checkout of `codex/file-clipboard`. Fetch `https://github.com/deskflow/deskflow.git` and merge the desired official release tag or upstream commit into the fork branch.
+1. Start from a clean checkout of the fork's `master`. Fetch the official repository via `upstream` (`https://github.com/deskflow/deskflow.git`) and merge the desired official release tag or upstream commit into the fork branch.
 2. Resolve any overlaps in the clipboard protocol, platform adapters, CMake targets, and configuration docs. Compare any official file clipboard feature with this fork's implementation before retaining both.
 3. Build the target platforms, run the three clipboard test suites, and verify copied files and folders in both directions using two machines.
-4. Record the merged upstream tag or commit and verification results here, then push the branch to `salious/deskflow`.
+4. Record the merged upstream tag or commit and verification results here, then push `master` to `origin` (`salious/deskflow`).
