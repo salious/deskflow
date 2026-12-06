@@ -9,14 +9,47 @@ set(OSX_BUNDLE ${BUILD_OSX_BUNDLE})
 set(OS_STRING "macos-${BUILD_ARCHITECTURE}")
 
 if (OSX_BUNDLE)
-  set(_codesign_identity "-")
+  # The SVG image plugin may come from a separate Qt installation prefix.
+  find_package(Qt6Svg QUIET GLOBAL)
+  set(_deploy_extra_args "")
+  if (TARGET Qt6::Svg)
+    get_target_property(_qt_svg_binary Qt6::Svg LOCATION)
+    if (_qt_svg_binary MATCHES "^(.+)/QtSvg[.]framework/")
+      set(_deploy_extra_args "\"-libpath=${CMAKE_MATCH_1}\"")
+      target_link_libraries(${CMAKE_PROJECT_PROPER_NAME} Qt6::Svg)
+    endif()
+  endif()
   if (APPLE_CODESIGN_DEV)
-    set(_codesign_identity "${APPLE_CODESIGN_DEV}")
+    set(_deploy_signing "-hardened-runtime -timestamp \"-codesign=${APPLE_CODESIGN_DEV}\"")
+  else()
+    set(_deploy_signing "-no-codesign")
   endif()
   install(CODE "execute_process(COMMAND
     ${DEPLOYQT}
     \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app\"
-    -hardened-runtime -timestamp \"-codesign=${_codesign_identity}\"
+    \"-executable=\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app/Contents/MacOS/${CMAKE_PROJECT_NAME}-core\"
+    ${_deploy_signing} ${_deploy_extra_args}
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  if (\"${APPLE_CODESIGN_DEV}\" STREQUAL \"\")
+    execute_process(
+      COMMAND /usr/bin/codesign --force --deep --sign -
+        \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app\"
+      COMMAND_ERROR_IS_FATAL ANY
+    )
+  endif()
+  execute_process(
+    COMMAND /usr/bin/codesign --verify --deep --strict
+      \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app\"
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  execute_process(
+    COMMAND \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app/Contents/MacOS/${CMAKE_PROJECT_NAME}-core\" --version
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  execute_process(
+    COMMAND \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_PROPER_NAME}.app/Contents/MacOS/${CMAKE_PROJECT_PROPER_NAME}\" --version
+    COMMAND_ERROR_IS_FATAL ANY
   )")
   set(CPACK_PACKAGE_ICON "${MY_DIR}/dmg-volume.icns")
   set(CPACK_DMG_BACKGROUND_IMAGE "${MY_DIR}/dmg-background.tiff")

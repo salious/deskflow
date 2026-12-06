@@ -8,6 +8,7 @@
 
 #include "OSXClipboardTests.h"
 
+#include "deskflow/Clipboard.h"
 #include "platform/OSXClipboard.h"
 #include "platform/OSXClipboardUTF8Converter.h"
 
@@ -37,6 +38,29 @@ void OSXClipboardTests::formatConvert_UTF8()
   QCOMPARE(converter.getOSXFormat(), CFSTR("public.utf8-plain-text"));
   QCOMPARE(converter.fromIClipboard("test data\n"), "test data\r");
   QCOMPARE(converter.toIClipboard("test data\r"), "test data\n");
+}
+
+void OSXClipboardTests::invalidFileOfferPreservesClipboard()
+{
+  using enum IClipboard::Format;
+
+  OSXClipboard clipboard;
+  QVERIFY(clipboard.empty());
+  clipboard.add(Text, m_testString);
+  clipboard.synchronize();
+
+  Clipboard incoming;
+  QVERIFY(incoming.open(1));
+  QVERIFY(incoming.empty());
+  incoming.add(Files, "Deskflow-SFTP-1:invalid");
+  incoming.close();
+
+  clipboard.copyFrom(&incoming);
+  QCOMPARE(clipboard.get(Text), m_testString);
+  clipboard.synchronize();
+  QTest::qWait(50);
+  clipboard.synchronize();
+  QCOMPARE(clipboard.get(Text), m_testString);
 }
 
 QTEST_MAIN(OSXClipboardTests)

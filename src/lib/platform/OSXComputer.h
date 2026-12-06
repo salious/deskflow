@@ -256,7 +256,7 @@ private:
   OSXKeyState *m_keyState;
 
   // clipboards
-  OSXClipboard m_pasteboard;
+  mutable OSXClipboard m_pasteboard;
   uint32_t m_sequenceNumber;
 
   // screen saver stuff

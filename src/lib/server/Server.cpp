@@ -460,13 +460,15 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
       return;
     }
 
+    std::array<bool, kClipboardEnd> pendingClipboard{};
+
     // update the primary client's clipboards if we're leaving the
     // primary computer.
     if (m_active == m_primaryClient && m_enableClipboard) {
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
         const ClipboardInfo &clipboard = m_clipboards[id];
         if (clipboard.m_clipboardOwner == getName(m_primaryClient)) {
-          onClipboardChanged(m_primaryClient, id, clipboard.m_clipboardSeqNum);
+          pendingClipboard[id] = !onClipboardChanged(m_primaryClient, id, clipboard.m_clipboardSeqNum);
         }
       }
     }
@@ -496,7 +498,8 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
       // send the clipboard data to new active computer
       for (ClipboardID id = 0; id < kClipboardEnd; ++id) {
         // Hackity hackity hack
-        if (m_clipboards[id].m_clipboard.marshall().size() > (m_maximumClipboardSize * 1024)) {
+        if (pendingClipboard[id] ||
+            m_clipboards[id].m_clipboard.marshall().size() > (m_maximumClipboardSize * 1024)) {
           continue;
         }
         m_active->setClipboard(id, &m_clipboards[id].m_clipboard);
@@ -1437,32 +1440,33 @@ void Server::handleLockCursorToComputerEvent(const Event &event)
   }
 }
 
-void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum)
+bool Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum)
 {
   ClipboardInfo &clipboard = m_clipboards[id];
 
   // ignore update if sequence number is old
   if (seqNum < clipboard.m_clipboardSeqNum) {
     LOG_INFO("ignored computer \"%s\" update of clipboard %d (mis-sequenced)", getName(sender).c_str(), id);
-    return;
+    return false;
   }
 
   // should be the expected client
   assert(sender == m_clients.find(clipboard.m_clipboardOwner)->second);
 
   // get data
-  sender->getClipboard(id, &clipboard.m_clipboard);
+  if (!sender->getClipboard(id, &clipboard.m_clipboard))
+    return false;
 
   std::string data = clipboard.m_clipboard.marshall();
   if (data.size() > m_maximumClipboardSize * 1024) {
     LOG_WARN("not sending clipboard data, exceeds limit: %i KB", m_maximumClipboardSize);
-    return;
+    return false;
   }
 
   // ignore if data hasn't changed
   if (data == clipboard.m_clipboardData) {
     LOG_DEBUG("ignored computer \"%s\" update of clipboard %d (unchanged)", clipboard.m_clipboardOwner.c_str(), id);
-    return;
+    return true;
   }
 
   // got new data
@@ -1477,6 +1481,7 @@ void Server::onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, u
 
   // send the new clipboard to the active computer
   m_active->setClipboard(id, &clipboard.m_clipboard);
+  return true;
 }
 
 void Server::onScreensaver(bool activated)

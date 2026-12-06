@@ -325,7 +325,7 @@ private:
   void handleLockCursorToComputerEvent(const Event &event);
 
   // event processing
-  void onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum);
+  bool onClipboardChanged(const BaseClientProxy *sender, ClipboardID id, uint32_t seqNum);
   void onScreensaver(bool activated);
   void onKeyDown(KeyID, KeyModifierMask, KeyButton, const std::string &, const char *computers);
   void onKeyUp(KeyID, KeyModifierMask, KeyButton, const char *computers);

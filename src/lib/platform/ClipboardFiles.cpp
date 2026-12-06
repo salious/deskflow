@@ -8,6 +8,7 @@
 
 #include "base/Log.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDir>
@@ -21,12 +22,16 @@
 #include <QTemporaryDir>
 #include <QUrl>
 
+#include <limits>
 #include <mutex>
 
 namespace deskflow::clipboardFiles {
 namespace {
 
-constexpr quint32 kMagic = 0x44464631; // DFF1
+constexpr quint32 kMagic = 0x44464631;       // DFF1
+constexpr quint32 kStreamMagic = 0x44464632; // DFF2, 64-bit entry sizes
+constexpr quint8 kEndOfBundle = 2;
+constexpr qint64 kChunkBytes = 64 * 1024;
 constexpr qsizetype kMaxBytes = 64 * 1024 * 1024;
 constexpr qsizetype kMaxStagedBytes = 512 * 1024 * 1024;
 constexpr int kMaxEntries = 8192;
@@ -49,7 +54,10 @@ QString pathKey(const QString &path)
   return path.normalized(QString::NormalizationForm_C).toCaseFolded();
 }
 
-bool appendEntry(const QFileInfo &info, const QString &relative, int depth, int &count, QDataStream &out)
+bool appendEntry(
+    const QFileInfo &info, const QString &relative, int depth, int &count, QDataStream &out, bool streaming,
+    const ChunkCallback &onChunk
+)
 {
   const auto path = relative.toUtf8();
   if (++count > kMaxEntries || depth > kMaxDepth || path.size() > kMaxPathBytes || !validName(info.fileName()) ||
@@ -61,18 +69,25 @@ bool appendEntry(const QFileInfo &info, const QString &relative, int depth, int 
     return false;
 
   const qint64 size = file.isOpen() ? file.size() : 0;
-  if (size < 0 || size > kMaxBytes - out.device()->pos() - 9 - path.size())
+  if (size < 0 || (!streaming && size > kMaxBytes - out.device()->pos() - 9 - path.size()))
     return false;
 
-  out << quint8(info.isDir()) << quint32(path.size()) << quint32(size);
-  out.writeRawData(path.constData(), path.size());
+  out << quint8(info.isDir()) << quint32(path.size());
+  if (streaming)
+    out << quint64(size);
+  else
+    out << quint32(size);
+  if (out.writeRawData(path.constData(), path.size()) != path.size())
+    return false;
 
   qint64 remaining = size;
   while (remaining > 0) {
-    const auto chunk = file.read(qMin<qint64>(remaining, 64 * 1024));
+    const auto chunk = file.read(qMin(remaining, kChunkBytes));
     if (chunk.isEmpty() || out.writeRawData(chunk.constData(), chunk.size()) != chunk.size())
       return false;
     remaining -= chunk.size();
+    if (onChunk && !onChunk(chunk.size()))
+      return false;
   }
 
   if (info.isDir()) {
@@ -86,7 +101,8 @@ bool appendEntry(const QFileInfo &info, const QString &relative, int depth, int 
       children.next();
       const auto child = children.fileInfo();
       const auto key = pathKey(child.fileName());
-      if (names.contains(key) || !appendEntry(child, relative + '/' + child.fileName(), depth + 1, count, out))
+      if (names.contains(key) ||
+          !appendEntry(child, relative + '/' + child.fileName(), depth + 1, count, out, streaming, onChunk))
         return false;
       names.insert(key);
     }
@@ -95,12 +111,14 @@ bool appendEntry(const QFileInfo &info, const QString &relative, int depth, int 
   return out.status() == QDataStream::Ok;
 }
 
-QStringList extract(const QByteArray &archive, const QString &root, qsizetype budget, qsizetype &cost)
+QStringList extract(
+    QIODevice &input, const QString &root, qint64 budget, qint64 &cost, bool streaming, const ChunkCallback &onChunk
+)
 {
-  QDataStream in(archive);
-  quint32 magic;
+  QDataStream in(&input);
+  quint32 magic = 0;
   in >> magic;
-  if (magic != kMagic)
+  if (magic != (streaming ? kStreamMagic : kMagic))
     return {};
 
   QSet<QString> directories;
@@ -108,11 +126,24 @@ QStringList extract(const QByteArray &archive, const QString &root, qsizetype bu
   QStringList roots;
   int count = 0;
   while (!in.atEnd()) {
-    quint8 directory;
-    quint32 pathSize, size;
-    in >> directory >> pathSize >> size;
+    quint8 directory = 0;
+    quint32 pathSize = 0;
+    quint64 size = 0;
+    in >> directory;
+    if (streaming && directory == kEndOfBundle)
+      return in.atEnd() ? roots : QStringList{};
+    in >> pathSize;
+    if (streaming) {
+      in >> size;
+    } else {
+      quint32 legacySize = 0;
+      in >> legacySize;
+      size = legacySize;
+    }
+    const auto available = input.bytesAvailable();
     if (in.status() != QDataStream::Ok || directory > 1 || (directory && size != 0) || !pathSize ||
-        pathSize > kMaxPathBytes || qint64(pathSize) + size > in.device()->bytesAvailable() || ++count > kMaxEntries)
+        pathSize > kMaxPathBytes || available < pathSize || size > quint64(available - pathSize) ||
+        ++count > kMaxEntries)
       return {};
 
     QByteArray rawPath(pathSize, Qt::Uninitialized);
@@ -133,9 +164,10 @@ QStringList extract(const QByteArray &archive, const QString &root, qsizetype bu
       return {};
     paths.insert(key);
 
-    cost += 4096 + size;
-    if (cost > budget)
+    constexpr qint64 entryCost = 4096;
+    if (budget - cost < entryCost || size > quint64(budget - cost - entryCost))
       return {};
+    cost += entryCost + qint64(size);
 
     const auto path = root + '/' + relative;
     if (directory) {
@@ -146,27 +178,32 @@ QStringList extract(const QByteArray &archive, const QString &root, qsizetype bu
       QFile file(path);
       if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return {};
-      if (file.write(archive.constData() + in.device()->pos(), size) != size || !file.flush() ||
-          !in.device()->seek(in.device()->pos() + size))
+      qint64 remaining = qint64(size);
+      while (remaining > 0) {
+        const auto chunk = input.read(qMin(remaining, kChunkBytes));
+        if (chunk.isEmpty() || file.write(chunk) != chunk.size())
+          return {};
+        remaining -= chunk.size();
+        if (onChunk && !onChunk(chunk.size()))
+          return {};
+      }
+      if (!file.flush())
         return {};
     }
 
     if (slash < 0)
       roots.append(path);
   }
-  return roots;
+  return streaming ? QStringList{} : roots;
 }
 
-} // namespace
-
-std::string pack(const QStringList &paths)
+bool writeFiles(const QStringList &paths, QIODevice &output, bool streaming, const ChunkCallback &onChunk)
 {
   if (paths.isEmpty())
-    return {};
+    return false;
 
-  QByteArray archive;
-  QDataStream out(&archive, QIODevice::WriteOnly);
-  out << kMagic;
+  QDataStream out(&output);
+  out << (streaming ? kStreamMagic : kMagic);
   QSet<QString> names;
   int count = 0;
   for (const auto &path : paths) {
@@ -174,11 +211,48 @@ std::string pack(const QStringList &paths)
     const auto name = info.fileName();
     const auto key = pathKey(name);
     if (!info.isAbsolute() || info.absoluteFilePath().startsWith("//") || names.contains(key) ||
-        !appendEntry(info, name, 1, count, out)) {
-      LOG_WARN("unable to package clipboard files");
-      return {};
+        !appendEntry(info, name, 1, count, out, streaming, onChunk)) {
+      return false;
     }
     names.insert(key);
+  }
+  if (streaming)
+    out << kEndOfBundle;
+  return out.status() == QDataStream::Ok;
+}
+
+} // namespace
+
+bool writeBundle(const QStringList &paths, QIODevice &output, const ChunkCallback &onChunk)
+{
+  return output.isWritable() && !output.isSequential() && output.size() == 0 && output.pos() == 0 &&
+         writeFiles(paths, output, true, onChunk);
+}
+
+QStringList extractBundle(QIODevice &input, const QString &destination, const ChunkCallback &onChunk)
+{
+  if (!input.isReadable() || input.isSequential())
+    return {};
+
+  QTemporaryDir transfer(QDir(destination).filePath(QStringLiteral("deskflow-files-XXXXXX")));
+  if (!transfer.isValid())
+    return {};
+
+  qint64 cost = 0;
+  const auto paths = extract(input, transfer.path(), std::numeric_limits<qint64>::max(), cost, true, onChunk);
+  if (!paths.isEmpty())
+    transfer.setAutoRemove(false);
+  return paths;
+}
+
+std::string pack(const QStringList &paths)
+{
+  QByteArray archive;
+  QBuffer output(&archive);
+  if (!output.open(QIODevice::WriteOnly) || !writeFiles(paths, output, false, {})) {
+    if (!paths.isEmpty())
+      LOG_WARN("unable to package clipboard files");
+    return {};
   }
   return archive.toStdString();
 }
@@ -191,7 +265,7 @@ QStringList stage(std::string_view data)
   static QTemporaryDir storage(QDir::tempPath() + QStringLiteral("/deskflow-clipboard-XXXXXX"));
   static std::mutex mutex;
   static QHash<QByteArray, QStringList> staged;
-  static qsizetype usedBytes = 0;
+  static qint64 usedBytes = 0;
   std::scoped_lock lock(mutex);
   if (!storage.isValid())
     return {};
@@ -205,8 +279,11 @@ QStringList stage(std::string_view data)
   if (!transfer.isValid())
     return {};
 
-  qsizetype cost = 0;
-  auto paths = extract(archive, transfer.path(), kMaxStagedBytes - usedBytes, cost);
+  QBuffer input;
+  input.setData(archive);
+  input.open(QIODevice::ReadOnly);
+  qint64 cost = 0;
+  auto paths = extract(input, transfer.path(), kMaxStagedBytes - usedBytes, cost, false, {});
   if (paths.isEmpty()) {
     LOG_WARN("unable to stage clipboard files: invalid bundle or staging limit reached");
     return {};

@@ -8,6 +8,7 @@
 #include "deskflow/Clipboard.h"
 #include "platform/ClipboardFiles.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -58,6 +59,58 @@ private Q_SLOTS:
     QCOMPARE(copy.readAll(), contents);
     QCOMPARE(stage(archive), paths);
     QVERIFY(toUriList(archive, true).starts_with("copy\nfile:"));
+  }
+
+  void streamsLargeFileAndRemovesIncompleteOutput()
+  {
+    QTemporaryDir source;
+    QTemporaryDir destination;
+    QVERIFY(source.isValid());
+    QVERIFY(destination.isValid());
+    constexpr qint64 size = 65 * 1024 * 1024;
+    QFile file(source.filePath("large.bin"));
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.resize(size - 1));
+    QVERIFY(file.seek(size - 1));
+    QCOMPARE(file.write("x"), 1);
+    QVERIFY(file.flush());
+
+    QFile bundle(source.filePath("bundle"));
+    QVERIFY(bundle.open(QIODevice::ReadWrite));
+    qint64 written = 0;
+    QVERIFY(writeBundle({file.fileName()}, bundle, [&written](qint64 bytes) {
+      written += bytes;
+      return true;
+    }));
+    QCOMPARE(written, size);
+    QVERIFY(bundle.flush());
+    QVERIFY(bundle.seek(0));
+    QVERIFY(extractBundle(bundle, destination.path(), [](qint64) { return false; }).isEmpty());
+    const QDir dir(destination.path());
+    QVERIFY(dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty());
+
+    QVERIFY(bundle.seek(0));
+    qint64 received = 0;
+    const auto paths = extractBundle(bundle, destination.path(), [&received](qint64 bytes) {
+      received += bytes;
+      return true;
+    });
+    QCOMPARE(received, size);
+    QCOMPARE(paths.size(), 1);
+    QFile copy(paths.first());
+    QVERIFY(copy.open(QIODevice::ReadOnly));
+    QCOMPARE(copy.size(), size);
+    QVERIFY(file.seek(0));
+    QCryptographicHash expected(QCryptographicHash::Sha256);
+    QCryptographicHash actual(QCryptographicHash::Sha256);
+    QVERIFY(expected.addData(&file));
+    QVERIFY(actual.addData(&copy));
+    QCOMPARE(actual.result(), expected.result());
+
+    QVERIFY(bundle.resize(bundle.size() - 1));
+    QVERIFY(bundle.seek(0));
+    QVERIFY(extractBundle(bundle, destination.path()).isEmpty());
+    QCOMPARE(dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
   }
 
   void rejectsMalformedBundles()

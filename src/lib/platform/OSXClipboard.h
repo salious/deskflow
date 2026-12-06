@@ -11,7 +11,12 @@
 #include "deskflow/IClipboard.h"
 
 #include <Carbon/Carbon.h>
+#include <atomic>
+#include <future>
+#include <optional>
 #include <vector>
+
+#include <QStringList>
 
 class IOSXClipboardConverter;
 
@@ -35,6 +40,14 @@ public:
   std::string get(Format) const override;
 
   bool synchronize();
+  bool copyTo(IClipboard *destination);
+  void copyFrom(const IClipboard *source);
+
+private:
+  void observeChange();
+  void prepareOffer();
+  void addFiles(const QStringList &paths);
+  QStringList filePaths() const;
 
 private:
   void clearConverters();
@@ -45,6 +58,22 @@ private:
   mutable Time m_time;
   ConverterList m_converters;
   PasteboardRef m_pboard;
+  bool m_nativeChanged = false;
+  bool m_offerAttempted = false;
+  bool m_ignoreOwnFileClipboard = false;
+  unsigned long m_generation = 0;
+  unsigned long m_offerGeneration = 0;
+  unsigned long m_downloadGeneration = 0;
+  std::string m_offer;
+  std::string m_currentDownload;
+  std::string m_publishedDownload;
+  std::optional<std::string> m_requestedDownload;
+  QStringList m_publishedPaths;
+  QStringList m_previousPaths;
+  std::atomic_bool m_offerStop = false;
+  std::atomic_bool m_downloadStop = false;
+  std::future<std::string> m_offerTask;
+  std::future<QStringList> m_downloadTask;
 };
 
 //! Clipboard format converter interface
