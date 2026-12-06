@@ -16,6 +16,7 @@ private Q_SLOTS:
   void singleFormat();
   void formatConvert_UTF8();
   void invalidFileOfferPreservesClipboard();
+  void disabledSharingPreventsClipboardCopies();
 
 private:
   Log m_log;

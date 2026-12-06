@@ -49,6 +49,7 @@ void OSXClipboardTests::invalidFileOfferPreservesClipboard()
   clipboard.add(Text, m_testString);
   clipboard.synchronize();
 
+  clipboard.setSharingEnabled(true);
   Clipboard incoming;
   QVERIFY(incoming.open(1));
   QVERIFY(incoming.empty());
@@ -60,6 +61,30 @@ void OSXClipboardTests::invalidFileOfferPreservesClipboard()
   clipboard.synchronize();
   QTest::qWait(50);
   clipboard.synchronize();
+  QCOMPARE(clipboard.get(Text), m_testString);
+}
+
+void OSXClipboardTests::disabledSharingPreventsClipboardCopies()
+{
+  using enum IClipboard::Format;
+
+  OSXClipboard clipboard;
+  QVERIFY(clipboard.empty());
+  clipboard.add(Text, m_testString);
+  clipboard.setSharingEnabled(true);
+  Clipboard outgoing;
+  QVERIFY(clipboard.copyTo(&outgoing));
+
+  clipboard.setSharingEnabled(false);
+  QVERIFY(!clipboard.copyTo(&outgoing));
+  QVERIFY(!clipboard.synchronize());
+
+  Clipboard incoming;
+  QVERIFY(incoming.open(1));
+  QVERIFY(incoming.empty());
+  incoming.add(Text, "remote replacement");
+  incoming.close();
+  clipboard.copyFrom(&incoming);
   QCOMPARE(clipboard.get(Text), m_testString);
 }
 

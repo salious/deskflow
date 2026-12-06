@@ -73,15 +73,33 @@ bool OSXClipboard::empty()
   return true;
 }
 
+void OSXClipboard::invalidateOffer()
+{
+  m_offerStop = true;
+  m_offerAttempted = false;
+  m_offer.clear();
+}
+
+void OSXClipboard::setSharingEnabled(bool enabled)
+{
+  if (m_sharingEnabled == enabled)
+    return;
+
+  m_sharingEnabled = enabled;
+  ++m_generation;
+  invalidateOffer();
+  m_downloadStop = true;
+  m_requestedDownload.reset();
+  m_nativeChanged = enabled;
+}
+
 void OSXClipboard::observeChange()
 {
   if (m_pboard && (PasteboardSynchronize(m_pboard) & kPasteboardModified)) {
     ++m_generation;
-    m_offerStop = true;
+    invalidateOffer();
     m_downloadStop = true;
     m_nativeChanged = true;
-    m_offerAttempted = false;
-    m_offer.clear();
     m_publishedDownload.clear();
     m_requestedDownload.reset();
     m_ignoreOwnFileClipboard = false;
@@ -96,14 +114,19 @@ bool OSXClipboard::synchronize()
     auto paths = m_downloadTask.get();
     if (m_downloadGeneration == m_generation && m_requestedDownload == m_currentDownload && !paths.isEmpty()) {
       if (empty()) {
-        addFiles(paths);
+        m_publishedDownload.clear();
+        if (addFiles(paths)) {
+          m_publishedDownload = m_currentDownload;
+          m_ignoreOwnFileClipboard = true;
+          deskflow::osxFileTransfer::removeStaged(m_previousPaths);
+          m_previousPaths = std::move(m_publishedPaths);
+          m_publishedPaths = std::exchange(paths, {});
+        } else {
+          // Remove partially published URLs before deleting their staged files.
+          empty();
+        }
         PasteboardSynchronize(m_pboard);
-        m_publishedDownload = m_currentDownload;
-        m_ignoreOwnFileClipboard = true;
         m_nativeChanged = false;
-        deskflow::osxFileTransfer::removeStaged(m_previousPaths);
-        m_previousPaths = std::move(m_publishedPaths);
-        m_publishedPaths = std::exchange(paths, {});
       }
     }
     deskflow::osxFileTransfer::removeStaged(paths);
@@ -131,7 +154,7 @@ bool OSXClipboard::synchronize()
       prepareOffer();
     }
   }
-  if (std::exchange(m_nativeChanged, false)) {
+  if (std::exchange(m_nativeChanged, false) && m_sharingEnabled) {
     if (deskflow::osxFileTransfer::configured() && has(Format::Files)) {
       prepareOffer();
       return false;
@@ -143,7 +166,7 @@ bool OSXClipboard::synchronize()
 
 void OSXClipboard::prepareOffer()
 {
-  if (m_offerAttempted || m_offerTask.valid())
+  if (!m_sharingEnabled || m_offerAttempted || m_offerTask.valid() || m_requestedDownload)
     return;
 
   m_offerAttempted = true;
@@ -160,7 +183,7 @@ void OSXClipboard::prepareOffer()
 bool OSXClipboard::copyTo(IClipboard *destination)
 {
   observeChange();
-  if (m_ignoreOwnFileClipboard)
+  if (!m_sharingEnabled || m_ignoreOwnFileClipboard || m_requestedDownload)
     return false;
   if (!deskflow::osxFileTransfer::configured() || !has(Format::Files))
     return IClipboard::copy(destination, this);
@@ -183,13 +206,18 @@ bool OSXClipboard::copyTo(IClipboard *destination)
 void OSXClipboard::copyFrom(const IClipboard *source)
 {
   observeChange();
-  if (!source->open(source->getTime()))
+  if (!m_sharingEnabled || !source->open(source->getTime()))
     return;
   const auto files = source->has(Format::Files) ? source->get(Format::Files) : std::string{};
   source->close();
   if (deskflow::osxFileTransfer::isOffer(files)) {
-    if (m_requestedDownload != files)
-      m_downloadStop = true;
+    if (m_requestedDownload == files)
+      return;
+
+    ++m_generation;
+    invalidateOffer();
+    m_downloadStop = true;
+    m_nativeChanged = false;
     if (files != m_publishedDownload)
       m_requestedDownload = files;
     else
@@ -198,30 +226,31 @@ void OSXClipboard::copyFrom(const IClipboard *source)
   }
 
   ++m_generation;
-  m_offerStop = true;
+  invalidateOffer();
   m_downloadStop = true;
-  m_offerAttempted = false;
-  m_offer.clear();
   m_publishedDownload.clear();
   m_requestedDownload.reset();
   m_ignoreOwnFileClipboard = false;
   IClipboard::copy(this, source);
 }
 
-void OSXClipboard::addFiles(const QStringList &paths)
+bool OSXClipboard::addFiles(const QStringList &paths)
 {
   for (qsizetype index = 0; index < paths.size(); ++index) {
     const auto url = QUrl::fromLocalFile(paths[index]).toEncoded();
     auto bytes = CFDataCreate(kCFAllocatorDefault, reinterpret_cast<const UInt8 *>(url.constData()), url.size());
-    if (bytes) {
-      const auto item = reinterpret_cast<PasteboardItemID>(static_cast<std::uintptr_t>(index + 1));
-      const auto status =
-          PasteboardPutItemFlavor(m_pboard, item, CFSTR("public.file-url"), bytes, kPasteboardFlavorNoFlags);
-      if (status != noErr)
-        LOG_WARN("unable to publish file URL to the macOS clipboard: %d", status);
-      CFRelease(bytes);
+    if (!bytes)
+      return false;
+    const auto item = reinterpret_cast<PasteboardItemID>(static_cast<std::uintptr_t>(index + 1));
+    const auto status =
+        PasteboardPutItemFlavor(m_pboard, item, CFSTR("public.file-url"), bytes, kPasteboardFlavorNoFlags);
+    CFRelease(bytes);
+    if (status != noErr) {
+      LOG_WARN("unable to publish file URL to the macOS clipboard: %d", status);
+      return false;
     }
   }
+  return !paths.isEmpty();
 }
 
 void OSXClipboard::add(Format format, const std::string &data)

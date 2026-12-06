@@ -42,11 +42,13 @@ public:
   bool synchronize();
   bool copyTo(IClipboard *destination);
   void copyFrom(const IClipboard *source);
+  void setSharingEnabled(bool enabled);
 
 private:
   void observeChange();
   void prepareOffer();
-  void addFiles(const QStringList &paths);
+  bool addFiles(const QStringList &paths);
+  void invalidateOffer();
   QStringList filePaths() const;
 
 private:
@@ -58,6 +60,7 @@ private:
   mutable Time m_time;
   ConverterList m_converters;
   PasteboardRef m_pboard;
+  bool m_sharingEnabled = false;
   bool m_nativeChanged = false;
   bool m_offerAttempted = false;
   bool m_ignoreOwnFileClipboard = false;

@@ -22,6 +22,7 @@
 #include "deskflow/Clipboard.h"
 #include "deskflow/DisplayInvalidException.h"
 #include "deskflow/KeyMap.h"
+#include "deskflow/ProtocolTypes.h"
 #include "mt/CondVar.h"
 #include "mt/Lock.h"
 #include "mt/Mutex.h"
@@ -877,12 +878,20 @@ void OSXComputer::screensaver(bool activate)
 
 void OSXComputer::resetOptions()
 {
-  // no options
+  m_pasteboard.setSharingEnabled(false);
 }
 
-void OSXComputer::setOptions(const OptionsList &)
+void OSXComputer::setOptions(const OptionsList &options)
 {
-  // no options
+  bool enabled = true;
+  bool hasBudget = true;
+  for (size_t index = 0; index + 1 < options.size(); index += 2) {
+    if (options[index] == kOptionClipboardSharing)
+      enabled = options[index + 1] != 0;
+    else if (options[index] == kOptionClipboardSharingSize)
+      hasBudget = options[index + 1] != 0;
+  }
+  m_pasteboard.setSharingEnabled(enabled && hasBudget);
 }
 
 void OSXComputer::setSequenceNumber(uint32_t seqNum)
